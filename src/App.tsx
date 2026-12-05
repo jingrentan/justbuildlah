@@ -31,6 +31,7 @@ import {
   ExportQualityPreset,
   renderHighQualityRoadTripVideo,
 } from './utils/videoRenderer';
+import { renderHackathonDemoVideoInBrowser } from './utils/hackathonDemoGenerator';
 import { CinemaStage, CinemaStageHandle } from './components/CinemaStage';
 import { StudioSidebar } from './components/StudioSidebar';
 import { TimelineBar } from './components/TimelineBar';
@@ -418,6 +419,54 @@ export function App() {
     showToast('Video rendering cancelled.');
   }, [showToast]);
 
+  const handleGenerateHackathonDemo = useCallback(async () => {
+    setIsPlaying(false);
+    setIsRecording(true);
+    setRecordProgress(0);
+    setRenderFrameInfo({ current: 0, total: 100, waitingForTiles: true });
+
+    const abortCtrl = new AbortController();
+    renderAbortRef.current = abortCtrl;
+
+    try {
+      const blob = await renderHackathonDemoVideoInBrowser((pct, status) => {
+        setRecordProgress(pct);
+        setRenderFrameInfo({
+          current: Math.round(pct * 100),
+          total: 100,
+          waitingForTiles: status.includes('Tiles') || status.includes('Stage'),
+        });
+      }, abortCtrl.signal);
+
+      const url = URL.createObjectURL(blob);
+      setRecordedVideoExt('mp4');
+      setRecordedVideoBlob(blob);
+      setRecordedVideoUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
+      setIsRecording(false);
+      setIsShareOpen(true);
+
+      // Trigger automatic download of RoamReel-Hackathon-Demo.mp4
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'RoamReel-Hackathon-Demo.mp4';
+      a.click();
+
+      showToast('Downloaded RoamReel-Hackathon-Demo.mp4 (<1 min 1080p showcase)!');
+    } catch (err) {
+      setIsRecording(false);
+      if ((err as Error)?.name !== 'AbortError') {
+        showToast(
+          err instanceof Error ? err.message : 'Demo video generation failed.'
+        );
+      }
+    } finally {
+      renderAbortRef.current = null;
+    }
+  }, [showToast]);
+
   const handleExportHtmlStory = useCallback(() => {
     const html = generateShareableStoryHtml(
       settings,
@@ -665,6 +714,16 @@ export function App() {
                   <span>Ready Video</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={handleGenerateHackathonDemo}
+                title="Generate & download a <1 minute 1080p Hackathon Pitch + Product Demo MP4"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-400/35 text-xs font-semibold transition cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-purple-300" />
+                <span className="hidden sm:inline">Hackathon Demo MP4</span>
+              </button>
 
               <button
                 type="button"

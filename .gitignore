@@ -8,6 +8,8 @@ dist-ssr/
 # Local env & OS files
 .DS_Store
 *.tsbuildinfo
+*.mp4
+*.webm
 *.local
 .env
 .env.*
