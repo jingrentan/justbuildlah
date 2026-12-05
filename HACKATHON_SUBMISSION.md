@@ -4,8 +4,9 @@
 - Local file ready to upload to YouTube (Unlisted) or Google Drive ("Anyone with the link can view"):
   `/Users/jingrentan/.gemini/antigravity/scratch/roadtrip-reel/RoamReel-Hackathon-Demo.mp4`
 
-## Project Link
-- `https://github.com/jingrentan/justbuildlah`
+## Live Demo & Project Links
+- **Live App (Google Cloud Run — `asia-southeast1`):** https://roamreel-studio-1003847157269.asia-southeast1.run.app
+- **GitHub Repository:** https://github.com/jingrentan/justbuildlah
 
 ---
 

@@ -2,9 +2,11 @@
 
 **RoamReel** turns your `.kml` / `.kmz` route files, geo-tagged photos, and videos into shareable **Google Earth–style road trip videos** so friends and family can clearly see where you went, what roads you took, and the moments along the way.
 
+**Live Demo (Google Cloud Run):** [https://roamreel-studio-1003847157269.asia-southeast1.run.app](https://roamreel-studio-1003847157269.asia-southeast1.run.app)
+
 ---
 
-## Quick Start (Running the App)
+## Quick Start (Running Locally)
 
 ```bash
 cd /Users/jingrentan/.gemini/antigravity/scratch/roadtrip-reel

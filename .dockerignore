@@ -3,3 +3,8 @@ dist
 .git
 .DS_Store
 *.log
+*.mp4
+HACKATHON_SUBMISSION.md
+sample-data
+scripts
+infra
