@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Changkat Jering to Taiping Road Trip</name>
+    <Placemark>
+      <name>Toll Plaza Changkat Jering</name>
+      <description>Exit 146 off E1 North-South Expressway</description>
+      <Point>
+        <coordinates>100.7204,4.7568,24</coordinates>
+      </Point>
+    </Placemark>
+    <Placemark>
+      <name>Pak Tam Lemang Air Kuning</name>
+      <description>Bamboo lemang &amp; rendang stop along Route A109</description>
+      <Point>
+        <coordinates>100.7458,4.8152,45</coordinates>
+      </Point>
+    </Placemark>
+    <Placemark>
+      <name>Warung Restu Ibu</name>
+      <description>Local lunch spot in Air Kuning</description>
+      <Point>
+        <coordinates>100.7512,4.8202,49</coordinates>
+      </Point>
+    </Placemark>
+    <Placemark>
+      <name>Taiping Lake Gardens</name>
+      <description>Scenic rain tree canopy drive</description>
+      <Point>
+        <coordinates>100.7492,4.8518,55</coordinates>
+      </Point>
+    </Placemark>
+    <Placemark>
+      <name>part 1</name>
+      <LineString>
+        <tessellate>1</tessellate>
+        <coordinates>
+          100.7204,4.7568,24 100.7212,4.7635,25 100.7215,4.7728,26 100.7214,4.7815,27 100.7218,4.7891,28
+        </coordinates>
+      </LineString>
+    </Placemark>
+    <Placemark>
+      <name>part 2</name>
+      <LineString>
+        <tessellate>1</tessellate>
+        <coordinates>
+          100.7218,4.7891,28 100.7262,4.7932,31 100.7324,4.7988,34 100.7376,4.8045,38 100.7408,4.8108,42 100.7458,4.8152,45 100.7512,4.8202,49
+        </coordinates>
+      </LineString>
+    </Placemark>
+    <Placemark>
+      <name>part 3</name>
+      <LineString>
+        <tessellate>1</tessellate>
+        <coordinates>
+          100.7512,4.8202,49 100.7565,4.8256,54 100.7602,4.8315,58 100.7618,4.8372,62 100.7582,4.8442,66 100.7492,4.8518,55
+        </coordinates>
+      </LineString>
+    </Placemark>
+  </Document>
+</kml>
