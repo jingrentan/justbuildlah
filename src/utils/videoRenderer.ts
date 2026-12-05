@@ -188,74 +188,6 @@ function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-/**
- * Waits until EVERY visible satellite & road tile on the offscreen HD map has finished
- * downloading, decoding, and painting into the WebGL backbuffer — eliminating missing/blurry patches
- * while staying fast (~4-10ms) when tiles are already cached!
- */
-async function waitForMapTilesClean(
-  map: maplibregl.Map,
-  mapMoved: boolean,
-  maxWaitMs = 2800
-): Promise<boolean> {
-  // Fast path 1: Camera & route did not move at all (e.g. stationary photo hold) and tiles are loaded!
-  if (!mapMoved && map.isStyleLoaded() && map.areTilesLoaded()) {
-    return false;
-  }
-
-  // Fast path 2: Map moved, but all visible tiles are already in the 1024-tile GPU cache!
-  if (map.isStyleLoaded() && map.areTilesLoaded()) {
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        map.off('render', finish);
-        resolve();
-      };
-      map.once('render', finish);
-      map.triggerRepaint();
-      window.setTimeout(finish, 14);
-    });
-    return false;
-  }
-
-  // Network path: New zoom/region tiles are downloading — wait until map tiles finish loading
-  const start = performance.now();
-  while (performance.now() - start < maxWaitMs) {
-    if (map.isStyleLoaded() && map.areTilesLoaded()) {
-      break;
-    }
-    map.triggerRepaint();
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        map.off('idle', done);
-        resolve();
-      };
-      map.once('idle', done);
-      window.setTimeout(done, 80);
-    });
-  }
-
-  // One final repaint after newly decoded tiles upload to GPU textures
-  await new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      map.off('render', finish);
-      resolve();
-    };
-    map.once('render', finish);
-    map.triggerRepaint();
-    window.setTimeout(finish, 24);
-  });
-  return true;
-}
-
 async function preloadMediaDrawables(
   mediaList: TripMedia[],
   places: KmlPlace[]
@@ -354,7 +286,6 @@ async function pickWebCodecsH264Config(
 ): Promise<VideoEncoderConfig | null> {
   if (typeof VideoEncoder === 'undefined') return null;
 
-  // High Profile Level 5.1 / 4.2 first for maximum sharpness on detailed satellite imagery!
   const codecCandidates = [
     'avc1.640033', // High Profile Level 5.1 (supports up to 4K, CABAC + 8x8 DCT)
     'avc1.64002a', // High Profile Level 4.2 (1080p60)
@@ -364,10 +295,7 @@ async function pickWebCodecsH264Config(
   ];
 
   for (const codec of codecCandidates) {
-    // NOTE: Do NOT use latencyMode: 'quality' here! On macOS Safari (Apple VideoToolbox),
-    // latencyMode: 'quality' enables a 12-16 frame B-frame reorder lookahead buffer that
-    // withholds output chunks until >12 frames are queued, deadlocking small queue limits!
-    // 'realtime' with hardware High-Profile H.264 encodes immediately at 200+ fps with zero deadlock.
+    // Use latencyMode: 'realtime' so macOS Safari VideoToolbox never deadlocks on B-frame lookahead!
     const cfg: VideoEncoderConfig = {
       codec,
       width,
@@ -434,25 +362,53 @@ export async function renderHighQualityRoadTripVideo(params: {
     quality
   );
 
-  // Use 2x Retina supersampling (logical CSS size = width/2 × height/2 with pixelRatio = 2)
-  // so MapLibre fetches Retina-grade satellite & road label tiles while matching preview framing!
+  // Wait 2 animation frames so React has mounted #roamreel-export-stage-slot in ShareModal!
+  await nextAnimationFrame();
+  await nextAnimationFrame();
+
   const dpr = 2;
   const logicalW = Math.round(width / dpr);
   const logicalH = Math.round(height / dpr);
 
-  // Place off-stage container invisibly behind the z-50 modal (zIndex 40, NOT negative!)
-  // so Safari/WebKit never treats the WebGL canvas as occluded behind <body>!
+  // Mount at FULL opacity: 1 inside ShareModal's live preview slot!
+  // IMPORTANT: Never use near-zero opacity (< 1/255 = 0.0039) — Safari WebKit quantizes
+  // 8-bit opacity to 0 and skips WebGL IOSurface rendering completely, causing a black map!
+  const slotEl = document.getElementById('roamreel-export-stage-slot');
   const hostEl = document.createElement('div');
-  hostEl.style.position = 'fixed';
-  hostEl.style.top = '0';
-  hostEl.style.left = '0';
   hostEl.style.width = `${logicalW}px`;
   hostEl.style.height = `${logicalH}px`;
-  hostEl.style.zIndex = '40';
-  hostEl.style.opacity = '0.002';
+  hostEl.style.opacity = '1';
   hostEl.style.pointerEvents = 'none';
-  hostEl.style.overflow = 'hidden';
-  document.body.appendChild(hostEl);
+  hostEl.style.flexShrink = '0';
+
+  if (slotEl) {
+    const slotRect = slotEl.getBoundingClientRect();
+    const fitScale = Math.min(
+      (slotRect.width || 480) / logicalW,
+      (slotRect.height || 190) / logicalH
+    );
+    hostEl.style.position = 'absolute';
+    hostEl.style.left = '50%';
+    hostEl.style.top = '50%';
+    hostEl.style.transformOrigin = 'center center';
+    hostEl.style.transform = `translate(-50%, -50%) scale(${fitScale.toFixed(4)})`;
+    slotEl.appendChild(hostEl);
+  } else {
+    hostEl.style.position = 'fixed';
+    hostEl.style.right = '16px';
+    hostEl.style.bottom = '16px';
+    hostEl.style.zIndex = '60';
+    hostEl.style.transformOrigin = 'bottom right';
+    hostEl.style.transform = 'scale(0.22)';
+    document.body.appendChild(hostEl);
+  }
+
+  // Dedicated 2D snapshot canvas that captures WebGL pixels SYNCHRONOUSLY inside
+  // MapLibre's 'render' callback (before Safari Metal/IOSurface can ever swap or clear!)
+  const mapSnapshotCanvas = document.createElement('canvas');
+  mapSnapshotCanvas.width = width;
+  mapSnapshotCanvas.height = height;
+  const mapSnapCtx = mapSnapshotCanvas.getContext('2d', { alpha: false })!;
 
   const compositeCanvas = document.createElement('canvas');
   compositeCanvas.width = width;
@@ -484,6 +440,91 @@ export async function renderHighQualityRoadTripVideo(params: {
       antialias: true,
     },
   });
+
+  let snapshotDirty = true;
+  let hasCapturedAnyFrame = false;
+
+  // Synchronous WebGL framebuffer capture right at the end of MapLibre's gl.drawElements pass!
+  renderMap.on('render', () => {
+    if (snapshotDirty || !hasCapturedAnyFrame) {
+      const glCanvas = renderMap.getCanvas();
+      if (glCanvas.width > 0 && glCanvas.height > 0) {
+        mapSnapCtx.drawImage(glCanvas, 0, 0, width, height);
+        hasCapturedAnyFrame = true;
+        snapshotDirty = false;
+      }
+    }
+  });
+
+  /**
+   * Synchronizes tiles & guarantees a fresh synchronous WebGL 'render' snapshot
+   * whenever the map camera or route has moved.
+   */
+  const syncMapAndCaptureSnapshot = async (
+    mapMoved: boolean,
+    maxWaitMs = 3200
+  ): Promise<boolean> => {
+    if (!mapMoved && hasCapturedAnyFrame && renderMap.isStyleLoaded() && renderMap.areTilesLoaded()) {
+      return false;
+    }
+
+    let waitedForNetwork = false;
+
+    // 1. If tiles are downloading over network, wait until all visible tiles are loaded
+    if (!renderMap.isStyleLoaded() || !renderMap.areTilesLoaded()) {
+      waitedForNetwork = true;
+      const start = performance.now();
+      while (performance.now() - start < maxWaitMs) {
+        if (renderMap.isStyleLoaded() && renderMap.areTilesLoaded()) {
+          break;
+        }
+        renderMap.triggerRepaint();
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            renderMap.off('idle', done);
+            resolve();
+          };
+          renderMap.once('idle', done);
+          window.setTimeout(done, 90);
+        });
+      }
+    }
+
+    // 2. Request a fresh synchronous snapshot on the next MapLibre 'render' event
+    snapshotDirty = true;
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        renderMap.off('render', onRender);
+        resolve();
+      };
+      const onRender = () => {
+        // Snapshot listener above already copied glCanvas into mapSnapshotCanvas!
+        finish();
+      };
+      renderMap.on('render', onRender);
+      renderMap.triggerRepaint();
+      // Generous 250ms fallback (never < 16.7ms!) so 60Hz/120Hz rAF always runs first
+      window.setTimeout(() => {
+        if (snapshotDirty) {
+          const glCanvas = renderMap.getCanvas();
+          if (glCanvas.width > 0 && glCanvas.height > 0) {
+            mapSnapCtx.drawImage(glCanvas, 0, 0, width, height);
+            hasCapturedAnyFrame = true;
+            snapshotDirty = false;
+          }
+        }
+        finish();
+      }, 250);
+    });
+
+    return waitedForNetwork;
+  };
 
   const cleanup = () => {
     try {
@@ -519,13 +560,14 @@ export async function renderHighQualityRoadTripVideo(params: {
         bearing: 0,
       });
     }
-    await waitForMapTilesClean(renderMap, true, 4000);
+
+    // Ensure initial tiles are 100% loaded & painted onto mapSnapshotCanvas before Frame 0!
+    await syncMapAndCaptureSnapshot(true, 4500);
 
     const effectiveVideoSec = Math.max(1, totalDuration / Math.max(0.1, playbackRate));
     const totalFrames = Math.max(FPS, Math.ceil(effectiveVideoSec * FPS));
 
     // Scale bitrate safely on very long multi-minute videos (e.g. 5+ min, 8000+ frames)
-    // so in-memory MP4 buffer stays safely under ~420 MB in Safari while keeping full sharpness!
     const maxTargetBytes = 420 * 1024 * 1024;
     const minBitrate = quality === '1440p' ? 14_000_000 : 10_000_000;
     const safeBitrate = Math.max(
@@ -533,7 +575,6 @@ export async function renderHighQualityRoadTripVideo(params: {
       Math.min(bitrate, Math.floor((maxTargetBytes * 8) / effectiveVideoSec))
     );
 
-    // Deterministic camera state across frames
     const cam = {
       lat: startCenter[1],
       lng: startCenter[0],
@@ -652,7 +693,6 @@ export async function renderHighQualityRoadTripVideo(params: {
 
       cam.lastRenderedProg = frameState.routeProgress;
 
-      // Sync embedded video frame deterministically if active
       if (frameState.activeMedia?.type === 'video') {
         const vid = drawableCache.videos.get(frameState.activeMedia.id);
         if (vid) {
@@ -664,18 +704,14 @@ export async function renderHighQualityRoadTripVideo(params: {
         }
       }
 
-      // Wait until 100% of visible tiles are crisp and loaded (instant 0ms if stationary & loaded!)
-      const waitedForNetwork = await waitForMapTilesClean(
-        renderMap,
+      // Synchronize tiles & capture synchronous WebGL snapshot
+      const waitedForNetwork = await syncMapAndCaptureSnapshot(
         camMoved || progChanged,
-        2800
+        3200
       );
 
-      // Composite native Retina WebGL Map + native Retina 2D Vector/Photo HUD
-      const mapCanvas = renderMap.getCanvas();
-      ctx.fillStyle = '#020617';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(mapCanvas, 0, 0, width, height);
+      // Composite captured Retina WebGL Map + native Retina 2D Vector/Photo HUD
+      ctx.drawImage(mapSnapshotCanvas, 0, 0, width, height);
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -754,7 +790,7 @@ export async function renderHighQualityRoadTripVideo(params: {
         encoder.encode(videoFrame, { keyFrame: i % 60 === 0 });
         videoFrame.close();
 
-        // Deadlock-free backpressure handling (flushes OS VideoToolbox lookahead if queue exceeds 28)
+        // Deadlock-free backpressure handling
         if (encoder.encodeQueueSize > 28 && !signal.aborted && !encoderError) {
           const waitStart = performance.now();
           while (
@@ -763,14 +799,12 @@ export async function renderHighQualityRoadTripVideo(params: {
             !encoderError
           ) {
             if (performance.now() - waitStart > 220) {
-              // Force-drain OS hardware reorder buffer so Safari VideoToolbox never deadlocks!
               await encoder.flush();
               break;
             }
             await new Promise((r) => window.setTimeout(r, 8));
           }
         } else if (i % 24 === 0) {
-          // Yield briefly to UI event loop so Safari progress bar & Cancel button stay responsive
           await new Promise((r) => window.setTimeout(r, 0));
         }
 
@@ -801,14 +835,14 @@ export async function renderHighQualityRoadTripVideo(params: {
     }
 
     // =========================================================================
-    // FALLBACK PATH: High-Bitrate 24 Mbps MediaRecorder on Native 1080p Canvas
+    // FALLBACK PATH: High-Bitrate MediaRecorder on Native 1080p/1440p Canvas
     // =========================================================================
     const { mimeType, ext } = pickSupportedVideoMime();
     const stream = compositeCanvas.captureStream(FPS);
     const chunks: BlobPart[] = [];
     const recorder = new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: bitrate,
+      videoBitsPerSecond: safeBitrate,
     });
 
     recorder.ondataavailable = (ev) => {

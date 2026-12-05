@@ -167,6 +167,17 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
             {isRecording ? (
               <div className="space-y-3 py-2">
+                {/* Visible Live WebGL Render Stage Slot (opacity: 1 so Safari Metal/WebGL always paints!) */}
+                <div className="relative w-full h-48 rounded-xl bg-slate-950 border border-white/12 overflow-hidden flex items-center justify-center">
+                  <div
+                    id="roamreel-export-stage-slot"
+                    className="relative flex items-center justify-center w-full h-full overflow-hidden"
+                  />
+                  <div className="pointer-events-none absolute top-2 left-2.5 px-2 py-0.5 rounded bg-slate-950/80 border border-amber-400/30 text-[10px] font-mono text-amber-300">
+                    LIVE {exportQuality.toUpperCase()} TILE-SYNCED STAGE
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between text-xs">
                   <span className="flex items-center gap-2 text-amber-200 font-medium">
                     <Loader2 className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
