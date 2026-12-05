@@ -371,8 +371,6 @@ export function App() {
             total: info.totalFrames,
             waitingForTiles: info.waitingForTiles,
           });
-          setCurrentTime(info.previewTime);
-          setScrubTick((t) => t + 1);
         },
       });
 

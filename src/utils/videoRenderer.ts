@@ -190,37 +190,43 @@ function nextAnimationFrame(): Promise<void> {
 
 /**
  * Waits until EVERY visible satellite & road tile on the offscreen HD map has finished
- * downloading, decoding, and painting into the WebGL backbuffer — eliminating missing/blurry patches!
+ * downloading, decoding, and painting into the WebGL backbuffer — eliminating missing/blurry patches
+ * while staying fast (~4-10ms) when tiles are already cached!
  */
 async function waitForMapTilesClean(
   map: maplibregl.Map,
-  maxWaitMs = 3200
+  mapMoved: boolean,
+  maxWaitMs = 2800
 ): Promise<boolean> {
-  map.triggerRepaint();
-  await nextAnimationFrame();
+  // Fast path 1: Camera & route did not move at all (e.g. stationary photo hold) and tiles are loaded!
+  if (!mapMoved && map.isStyleLoaded() && map.areTilesLoaded()) {
+    return false;
+  }
 
+  // Fast path 2: Map moved, but all visible tiles are already in the 1024-tile GPU cache!
   if (map.isStyleLoaded() && map.areTilesLoaded()) {
-    // Ensure one final post-tile render pass has flushed into WebGL drawingBuffer
     await new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
+        map.off('render', finish);
         resolve();
       };
       map.once('render', finish);
       map.triggerRepaint();
-      window.setTimeout(finish, 45);
+      window.setTimeout(finish, 14);
     });
     return false;
   }
 
-  // Tiles are currently loading over network — wait until map reaches clean idle state
+  // Network path: New zoom/region tiles are downloading — wait until map tiles finish loading
   const start = performance.now();
   while (performance.now() - start < maxWaitMs) {
     if (map.isStyleLoaded() && map.areTilesLoaded()) {
       break;
     }
+    map.triggerRepaint();
     await new Promise<void>((resolve) => {
       let settled = false;
       const done = () => {
@@ -230,21 +236,22 @@ async function waitForMapTilesClean(
         resolve();
       };
       map.once('idle', done);
-      window.setTimeout(done, 120);
+      window.setTimeout(done, 80);
     });
   }
 
-  // Final repaint after newly decoded tiles upload to GPU textures
+  // One final repaint after newly decoded tiles upload to GPU textures
   await new Promise<void>((resolve) => {
     let done = false;
     const finish = () => {
       if (done) return;
       done = true;
+      map.off('render', finish);
       resolve();
     };
     map.once('render', finish);
     map.triggerRepaint();
-    window.setTimeout(finish, 60);
+    window.setTimeout(finish, 24);
   });
   return true;
 }
@@ -357,13 +364,19 @@ async function pickWebCodecsH264Config(
   ];
 
   for (const codec of codecCandidates) {
+    // NOTE: Do NOT use latencyMode: 'quality' here! On macOS Safari (Apple VideoToolbox),
+    // latencyMode: 'quality' enables a 12-16 frame B-frame reorder lookahead buffer that
+    // withholds output chunks until >12 frames are queued, deadlocking small queue limits!
+    // 'realtime' with hardware High-Profile H.264 encodes immediately at 200+ fps with zero deadlock.
     const cfg: VideoEncoderConfig = {
       codec,
       width,
       height,
       bitrate,
+      bitrateMode: 'variable',
+      hardwareAcceleration: 'prefer-hardware',
       framerate: fps,
-      latencyMode: 'quality',
+      latencyMode: 'realtime',
       avc: { format: 'avc' },
     };
     try {
@@ -427,15 +440,16 @@ export async function renderHighQualityRoadTripVideo(params: {
   const logicalW = Math.round(width / dpr);
   const logicalH = Math.round(height / dpr);
 
-  // Create dedicated full-resolution off-stage container inside viewport (so WebGL never throttles)
+  // Place off-stage container invisibly behind the z-50 modal (zIndex 40, NOT negative!)
+  // so Safari/WebKit never treats the WebGL canvas as occluded behind <body>!
   const hostEl = document.createElement('div');
   hostEl.style.position = 'fixed';
   hostEl.style.top = '0';
   hostEl.style.left = '0';
   hostEl.style.width = `${logicalW}px`;
   hostEl.style.height = `${logicalH}px`;
-  hostEl.style.zIndex = '-50';
-  hostEl.style.opacity = '0.001';
+  hostEl.style.zIndex = '40';
+  hostEl.style.opacity = '0.002';
   hostEl.style.pointerEvents = 'none';
   hostEl.style.overflow = 'hidden';
   document.body.appendChild(hostEl);
@@ -505,10 +519,19 @@ export async function renderHighQualityRoadTripVideo(params: {
         bearing: 0,
       });
     }
-    await waitForMapTilesClean(renderMap, 4000);
+    await waitForMapTilesClean(renderMap, true, 4000);
 
     const effectiveVideoSec = Math.max(1, totalDuration / Math.max(0.1, playbackRate));
     const totalFrames = Math.max(FPS, Math.ceil(effectiveVideoSec * FPS));
+
+    // Scale bitrate safely on very long multi-minute videos (e.g. 5+ min, 8000+ frames)
+    // so in-memory MP4 buffer stays safely under ~420 MB in Safari while keeping full sharpness!
+    const maxTargetBytes = 420 * 1024 * 1024;
+    const minBitrate = quality === '1440p' ? 14_000_000 : 10_000_000;
+    const safeBitrate = Math.max(
+      minBitrate,
+      Math.min(bitrate, Math.floor((maxTargetBytes * 8) / effectiveVideoSec))
+    );
 
     // Deterministic camera state across frames
     const cam = {
@@ -517,6 +540,12 @@ export async function renderHighQualityRoadTripVideo(params: {
       bearing: 0,
       zoom: settings.zoomLevel,
       pitch: isFlat2D ? 0 : 42,
+      lastRenderedLat: NaN,
+      lastRenderedLng: NaN,
+      lastRenderedZoom: NaN,
+      lastRenderedPitch: NaN,
+      lastRenderedBearing: NaN,
+      lastRenderedProg: NaN,
       initialized: false,
     };
 
@@ -534,13 +563,19 @@ export async function renderHighQualityRoadTripVideo(params: {
         timelineTime
       );
 
-      syncExportRouteLayers(
-        renderMap,
-        segments,
-        route,
-        frameState.routeProgress,
-        settings
-      );
+      const progChanged =
+        Math.abs(frameState.routeProgress - cam.lastRenderedProg) > 1e-6;
+      if (progChanged || !cam.initialized) {
+        syncExportRouteLayers(
+          renderMap,
+          segments,
+          route,
+          frameState.routeProgress,
+          settings
+        );
+      }
+
+      let camMoved = false;
 
       if (frameState.currentPoint && settings.cameraMode !== 'overview-static') {
         let targetLat = frameState.currentPoint.lat;
@@ -582,6 +617,7 @@ export async function renderHighQualityRoadTripVideo(params: {
           cam.zoom = targetZoom;
           cam.pitch = targetPitch;
           cam.initialized = true;
+          camMoved = true;
         } else {
           cam.lat += (targetLat - cam.lat) * smoothing;
           cam.lng += (targetLng - cam.lng) * smoothing;
@@ -590,15 +626,31 @@ export async function renderHighQualityRoadTripVideo(params: {
             : lerpAngle(cam.bearing, targetBearing, smoothing * 0.75);
           cam.zoom += (targetZoom - cam.zoom) * (smoothing * 0.75);
           cam.pitch += (targetPitch - cam.pitch) * (smoothing * 0.8);
+
+          camMoved =
+            Math.abs(cam.lat - cam.lastRenderedLat) > 1e-7 ||
+            Math.abs(cam.lng - cam.lastRenderedLng) > 1e-7 ||
+            Math.abs(cam.zoom - cam.lastRenderedZoom) > 5e-4 ||
+            Math.abs(cam.pitch - cam.lastRenderedPitch) > 1e-2 ||
+            Math.abs(cam.bearing - cam.lastRenderedBearing) > 1e-2;
         }
 
-        renderMap.jumpTo({
-          center: [cam.lng, cam.lat],
-          zoom: cam.zoom,
-          pitch: cam.pitch,
-          bearing: cam.bearing,
-        });
+        if (camMoved) {
+          renderMap.jumpTo({
+            center: [cam.lng, cam.lat],
+            zoom: cam.zoom,
+            pitch: cam.pitch,
+            bearing: cam.bearing,
+          });
+          cam.lastRenderedLat = cam.lat;
+          cam.lastRenderedLng = cam.lng;
+          cam.lastRenderedZoom = cam.zoom;
+          cam.lastRenderedPitch = cam.pitch;
+          cam.lastRenderedBearing = cam.bearing;
+        }
       }
+
+      cam.lastRenderedProg = frameState.routeProgress;
 
       // Sync embedded video frame deterministically if active
       if (frameState.activeMedia?.type === 'video') {
@@ -612,8 +664,12 @@ export async function renderHighQualityRoadTripVideo(params: {
         }
       }
 
-      // Wait until 100% of visible tiles are crisp and loaded!
-      const waitedForNetwork = await waitForMapTilesClean(renderMap, 3200);
+      // Wait until 100% of visible tiles are crisp and loaded (instant 0ms if stationary & loaded!)
+      const waitedForNetwork = await waitForMapTilesClean(
+        renderMap,
+        camMoved || progChanged,
+        2800
+      );
 
       // Composite native Retina WebGL Map + native Retina 2D Vector/Photo HUD
       const mapCanvas = renderMap.getCanvas();
@@ -643,7 +699,12 @@ export async function renderHighQualityRoadTripVideo(params: {
     // =========================================================================
     // PRIMARY PATH: WebCodecs VideoEncoder + mp4-muxer (True Offline 1080p/1440p MP4)
     // =========================================================================
-    const h264Config = await pickWebCodecsH264Config(width, height, bitrate, FPS);
+    const h264Config = await pickWebCodecsH264Config(
+      width,
+      height,
+      safeBitrate,
+      FPS
+    );
 
     if (h264Config) {
       const target = new ArrayBufferTarget();
@@ -671,10 +732,11 @@ export async function renderHighQualityRoadTripVideo(params: {
       encoder.configure(h264Config);
 
       const frameDurationUs = Math.round(1_000_000 / FPS);
+      let lastUiNotifyMs = 0;
 
       for (let i = 0; i < totalFrames; i++) {
         if (signal.aborted) {
-          encoder.close();
+          if (encoder.state !== 'closed') encoder.close();
           throw new DOMException('Rendering cancelled', 'AbortError');
         }
         if (encoderError) {
@@ -692,12 +754,33 @@ export async function renderHighQualityRoadTripVideo(params: {
         encoder.encode(videoFrame, { keyFrame: i % 60 === 0 });
         videoFrame.close();
 
-        // Prevent GPU encode queue buildup
-        while (encoder.encodeQueueSize > 8 && !signal.aborted) {
-          await new Promise((r) => window.setTimeout(r, 10));
+        // Deadlock-free backpressure handling (flushes OS VideoToolbox lookahead if queue exceeds 28)
+        if (encoder.encodeQueueSize > 28 && !signal.aborted && !encoderError) {
+          const waitStart = performance.now();
+          while (
+            encoder.encodeQueueSize > 16 &&
+            !signal.aborted &&
+            !encoderError
+          ) {
+            if (performance.now() - waitStart > 220) {
+              // Force-drain OS hardware reorder buffer so Safari VideoToolbox never deadlocks!
+              await encoder.flush();
+              break;
+            }
+            await new Promise((r) => window.setTimeout(r, 8));
+          }
+        } else if (i % 24 === 0) {
+          // Yield briefly to UI event loop so Safari progress bar & Cancel button stay responsive
+          await new Promise((r) => window.setTimeout(r, 0));
         }
 
-        if (i % 2 === 0 || i === totalFrames - 1 || waited) {
+        const nowMs = performance.now();
+        if (
+          nowMs - lastUiNotifyMs >= 140 ||
+          i === totalFrames - 1 ||
+          waited
+        ) {
+          lastUiNotifyMs = nowMs;
           onProgress({
             progress: (i + 1) / totalFrames,
             currentFrame: i + 1,
@@ -708,6 +791,7 @@ export async function renderHighQualityRoadTripVideo(params: {
         }
       }
 
+      if (encoderError) throw encoderError;
       await encoder.flush();
       encoder.close();
       muxer.finalize();

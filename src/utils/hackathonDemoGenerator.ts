@@ -525,8 +525,10 @@ export async function renderHackathonDemoVideoInBrowser(
         width: W,
         height: H,
         bitrate: 20_000_000,
+        bitrateMode: 'variable',
+        hardwareAcceleration: 'prefer-hardware',
         framerate: FPS,
-        latencyMode: 'quality',
+        latencyMode: 'realtime',
         avc: { format: 'avc' },
       };
       const sup = await VideoEncoder.isConfigSupported(cfg);
@@ -568,8 +570,8 @@ export async function renderHackathonDemoVideoInBrowser(
       vf.close();
       globalFrame++;
 
-      while (encoder.encodeQueueSize > 8) {
-        await new Promise((r) => window.setTimeout(r, 8));
+      if (encoder.encodeQueueSize > 28) {
+        await encoder.flush();
       }
       if (globalFrame % 8 === 0 || globalFrame === grandTotalFrames) {
         onProgress(globalFrame / grandTotalFrames, statusLabel);
