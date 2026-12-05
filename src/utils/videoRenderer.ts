@@ -761,7 +761,8 @@ export async function renderHighQualityRoadTripVideo(params: {
         mediaList,
         settings,
         frameState,
-        drawableCache
+        drawableCache,
+        false
       );
       ctx.restore();
 

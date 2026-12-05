@@ -708,7 +708,8 @@ export async function renderHackathonDemoVideoInBrowser(
         matchedMedia,
         dynamicSettings,
         frameState,
-        drawableCache
+        drawableCache,
+        false
       );
       ctx.restore();
 

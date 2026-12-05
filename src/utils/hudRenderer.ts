@@ -120,9 +120,12 @@ export function renderCinemaHud(
   mediaList: TripMedia[],
   settings: StudioSettings,
   frame: PlaybackFrameState,
-  cache: MediaDrawableCache
+  cache: MediaDrawableCache,
+  clearBeforeDraw = true
 ) {
-  ctx.clearRect(0, 0, width, height);
+  if (clearBeforeDraw) {
+    ctx.clearRect(0, 0, width, height);
+  }
 
   const scale = Math.max(0.72, Math.min(1.35, Math.min(width, height) / 720));
 
