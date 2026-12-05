@@ -167,14 +167,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
             {isRecording ? (
               <div className="space-y-3 py-2">
-                {/* Visible Live WebGL Render Stage Slot (opacity: 1 so Safari Metal/WebGL always paints!) */}
+                {/* Live Preview of Exact Composited Output Frame */}
                 <div className="relative w-full h-48 rounded-xl bg-slate-950 border border-white/12 overflow-hidden flex items-center justify-center">
-                  <div
-                    id="roamreel-export-stage-slot"
-                    className="relative flex items-center justify-center w-full h-full overflow-hidden"
+                  <canvas
+                    id="roamreel-export-preview-canvas"
+                    width={480}
+                    height={270}
+                    className="max-w-full max-h-full object-contain"
                   />
                   <div className="pointer-events-none absolute top-2 left-2.5 px-2 py-0.5 rounded bg-slate-950/80 border border-amber-400/30 text-[10px] font-mono text-amber-300">
-                    LIVE {exportQuality.toUpperCase()} TILE-SYNCED STAGE
+                    LIVE {exportQuality.toUpperCase()} OUTPUT PREVIEW
                   </div>
                 </div>
 

@@ -370,38 +370,19 @@ export async function renderHighQualityRoadTripVideo(params: {
   const logicalW = Math.round(width / dpr);
   const logicalH = Math.round(height / dpr);
 
-  // Mount at FULL opacity: 1 inside ShareModal's live preview slot!
-  // IMPORTANT: Never use near-zero opacity (< 1/255 = 0.0039) — Safari WebKit quantizes
-  // 8-bit opacity to 0 and skips WebGL IOSurface rendering completely, causing a black map!
-  const slotEl = document.getElementById('roamreel-export-stage-slot');
+  // Mount at full opacity: 1, unscaled & unclipped, right behind the z-50 ShareModal backdrop (zIndex: 45).
+  // No near-zero opacity (Safari quantizes <1/255 to 0) and no CSS transform: scale() (can clip WebGL in WebKit).
   const hostEl = document.createElement('div');
+  hostEl.style.position = 'fixed';
+  hostEl.style.top = '0';
+  hostEl.style.left = '0';
   hostEl.style.width = `${logicalW}px`;
   hostEl.style.height = `${logicalH}px`;
+  hostEl.style.zIndex = '45';
   hostEl.style.opacity = '1';
   hostEl.style.pointerEvents = 'none';
-  hostEl.style.flexShrink = '0';
-
-  if (slotEl) {
-    const slotRect = slotEl.getBoundingClientRect();
-    const fitScale = Math.min(
-      (slotRect.width || 480) / logicalW,
-      (slotRect.height || 190) / logicalH
-    );
-    hostEl.style.position = 'absolute';
-    hostEl.style.left = '50%';
-    hostEl.style.top = '50%';
-    hostEl.style.transformOrigin = 'center center';
-    hostEl.style.transform = `translate(-50%, -50%) scale(${fitScale.toFixed(4)})`;
-    slotEl.appendChild(hostEl);
-  } else {
-    hostEl.style.position = 'fixed';
-    hostEl.style.right = '16px';
-    hostEl.style.bottom = '16px';
-    hostEl.style.zIndex = '60';
-    hostEl.style.transformOrigin = 'bottom right';
-    hostEl.style.transform = 'scale(0.22)';
-    document.body.appendChild(hostEl);
-  }
+  hostEl.style.overflow = 'hidden';
+  document.body.appendChild(hostEl);
 
   // Dedicated 2D snapshot canvas that captures WebGL pixels SYNCHRONOUSLY inside
   // MapLibre's 'render' callback (before Safari Metal/IOSurface can ever swap or clear!)
@@ -437,9 +418,68 @@ export async function renderHighQualityRoadTripVideo(params: {
     attributionControl: false,
     canvasContextAttributes: {
       preserveDrawingBuffer: true,
-      antialias: true,
+      antialias: false, // Avoids Safari WebGL2 MSAA renderbuffer blit returning black on drawImage
     },
   });
+
+  // Helper: copy glCanvas into mapSnapshotCanvas, with gl.readPixels fallback if drawImage produces all black
+  const captureGlToSnapshot = () => {
+    const glCanvas = renderMap.getCanvas();
+    if (glCanvas.width <= 0 || glCanvas.height <= 0) return false;
+
+    mapSnapCtx.drawImage(glCanvas, 0, 0, width, height);
+
+    // Quick center-cross pixel check to detect Safari WebGL drawImage black-buffer bug
+    const sample = mapSnapCtx.getImageData(
+      Math.floor(width / 2),
+      Math.floor(height / 2),
+      1,
+      1
+    ).data;
+    const corner = mapSnapCtx.getImageData(
+      Math.floor(width * 0.25),
+      Math.floor(height * 0.25),
+      1,
+      1
+    ).data;
+
+    if (
+      sample[0] === 0 &&
+      sample[1] === 0 &&
+      sample[2] === 0 &&
+      corner[0] === 0 &&
+      corner[1] === 0 &&
+      corner[2] === 0
+    ) {
+      // Direct WebGL framebuffer readback (bypasses Safari IOSurface 2D-canvas blit bug)
+      const gl = (glCanvas.getContext('webgl2') ||
+        glCanvas.getContext('webgl')) as WebGLRenderingContext | null;
+      if (gl) {
+        const gw = glCanvas.width;
+        const gh = glCanvas.height;
+        const pixels = new Uint8Array(gw * gh * 4);
+        gl.readPixels(0, 0, gw, gh, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        // Flip Y from WebGL bottom-up to 2D top-down
+        const flipped = new Uint8ClampedArray(gw * gh * 4);
+        const rowBytes = gw * 4;
+        for (let y = 0; y < gh; y++) {
+          const srcOff = (gh - 1 - y) * rowBytes;
+          flipped.set(pixels.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+        }
+        const imgData = new ImageData(flipped, gw, gh);
+        if (gw === width && gh === height) {
+          mapSnapCtx.putImageData(imgData, 0, 0);
+        } else {
+          const tmp = document.createElement('canvas');
+          tmp.width = gw;
+          tmp.height = gh;
+          tmp.getContext('2d')!.putImageData(imgData, 0, 0);
+          mapSnapCtx.drawImage(tmp, 0, 0, width, height);
+        }
+      }
+    }
+    return true;
+  };
 
   let snapshotDirty = true;
   let hasCapturedAnyFrame = false;
@@ -447,9 +487,7 @@ export async function renderHighQualityRoadTripVideo(params: {
   // Synchronous WebGL framebuffer capture right at the end of MapLibre's gl.drawElements pass!
   renderMap.on('render', () => {
     if (snapshotDirty || !hasCapturedAnyFrame) {
-      const glCanvas = renderMap.getCanvas();
-      if (glCanvas.width > 0 && glCanvas.height > 0) {
-        mapSnapCtx.drawImage(glCanvas, 0, 0, width, height);
+      if (captureGlToSnapshot()) {
         hasCapturedAnyFrame = true;
         snapshotDirty = false;
       }
@@ -512,9 +550,7 @@ export async function renderHighQualityRoadTripVideo(params: {
       // Generous 250ms fallback (never < 16.7ms!) so 60Hz/120Hz rAF always runs first
       window.setTimeout(() => {
         if (snapshotDirty) {
-          const glCanvas = renderMap.getCanvas();
-          if (glCanvas.width > 0 && glCanvas.height > 0) {
-            mapSnapCtx.drawImage(glCanvas, 0, 0, width, height);
+          if (captureGlToSnapshot()) {
             hasCapturedAnyFrame = true;
             snapshotDirty = false;
           }
@@ -728,6 +764,19 @@ export async function renderHighQualityRoadTripVideo(params: {
         drawableCache
       );
       ctx.restore();
+
+      // Mirror the exact final composited frame into ShareModal's live preview canvas!
+      const previewEl = document.getElementById(
+        'roamreel-export-preview-canvas'
+      ) as HTMLCanvasElement | null;
+      if (previewEl) {
+        if (previewEl.width !== Math.round(480) || previewEl.height !== Math.round((480 * height) / width)) {
+          previewEl.width = 480;
+          previewEl.height = Math.round((480 * height) / width);
+        }
+        const pCtx = previewEl.getContext('2d');
+        pCtx?.drawImage(compositeCanvas, 0, 0, previewEl.width, previewEl.height);
+      }
 
       return waitedForNetwork;
     };
